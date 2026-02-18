@@ -1,0 +1,557 @@
+---
+title: "AMR_2026_GitHub"
+author: "Chloe Allison Fouilloux"
+date: "2026-02-05"
+output: html_document
+---
+
+Hello, 
+Welcome to the beautiful world of AMR. In this project, we are taking a deep dive into the occurence and evolution of AMR in lake environments.
+
+We will be taking a look at the AMR genes, both **floR** and **tap** in 2023 Vancouver fish gill (stickleback) swabs. 
+
+Load Libraries
+```{r Libraries}
+
+library(ggplot2)
+library(ggExtra)
+library(tidyverse)
+library(dplyr)
+library(stringr)
+library(readr)
+library(forcats)
+library(stringr)
+library(ggrepel)
+library(gghighlight)
+library(RColorBrewer)
+library(readr)
+library(readxl)
+library(ggstance)
+library(emmeans)
+library(corrplot)
+library(distributional)
+library(ggdist)
+library(patchwork)
+library(ggpubr)
+library(mgcv)
+library(DHARMa)
+
+```
+
+Set theme for ggplot
+```{r Themes}
+#Theme set
+theme_set(  theme(legend.position = "none",
+                  strip.background = element_rect(fill = "White"),
+                  panel.background = element_rect(fill = "white",
+                                                  colour = "black"), 
+                  panel.grid.major = element_blank(), 
+                  panel.grid.minor = element_blank(), 
+                  text = element_text(size = 14)))
+```
+
+```{r Loading data}
+
+#Gill Swabs from ddPCR runs
+AMRgills <- read_csv("AMRgills.csv")
+
+#aquaculture
+aqua <- read_csv("aqua.csv") 
+
+#Fish dissection data
+fish_field<- read_csv("fish_field.csv")
+
+#June Sonde Data
+sonde_clean <- read.csv("sonde_clean.csv")
+
+#Microbiome data
+
+#ENE ran some 16s rRNA microbiome analysis on a subset of swabs (n = 45). We know that there is #a relationship between mesorhuzobium and floR, so let's see how that plots on to the rest of #our data.
+bact<- read_csv("bact.csv") 
+
+```
+
+Let's clean up these fish fibrosis data. These are fishies 
+```{r Formatting Data and DataSheet Clean Up}
+#Lake level variables
+aqua <- aqua  %>%
+      mutate(  "Lake" = as.factor(Lake)) 
+
+sonde_clean <- sonde_clean  %>%
+               mutate(  "Lake" = as.factor(Lake)) 
+
+################################
+#Individual-level variables
+
+AMRgills <- AMRgills  %>%
+      mutate(
+            "Well" = as.factor(Well),
+            "Target" = as.factor(Target),
+            "co_occur" = as.factor(co_occur),
+             "Lake" = as.factor(Lake), 
+             "Samples" = as.factor(Samples)) 
+
+fish_field <- fish_field %>%
+      mutate("Lake" = as.factor(Lake), 
+             "Sex" = as.factor(Sex), 
+             "Samples" = as.factor(Sample)) 
+
+bact <- bact %>%
+      mutate(
+             "lake-id" = as.factor("lake-id"), 
+             "Samples" = as.factor(Sample)) 
+
+
+```
+
+Let's clean up and combine these ddPCR AMR gill data
+
+So, there are a lot of datasheets here, let's briefly touch on the contents of each one. (1) **aqua** contains the distance of each lake to the nearest aquaculture site; (2) **sonde_clean** are limnological parameters of each lake meausred via a sonde; (3) **fish_field** contains all of the captured stickleback metainformation (sex, size, ect.); (4) **gill_1-4** is the ddPCR AMR data for each fish; (5) **bact** are the 16S rRNA reads run on a subset of swabs.
+
+Huzzah! Now, let's bring all these guys together into a megadataset! 
+
+```{r Combine AMR with limnological and host variables}
+
+#First join lake-level data (aqua, sonde_clean)
+AMR_Eco <- full_join(aqua, sonde_clean, by = join_by(Lake))
+
+#Then join sample-level data (AMRgills, fish_field)
+AMR_fish <- full_join(AMRgills, fish_field, by = join_by(Lake, Samples)) %>%
+                drop_na(Concentration, Sex) %>% 
+  #we have lots of sampled fishes that were not swabbed. 
+                filter(!Sex == "#DIV/0!") %>% 
+                mutate(AMR_masscorr = logConc/Mass, #Size correction!
+                       AMR_lengthcorr = logConc/Length)
+
+######### ULTIMATE JOIN ##################
+
+AMR_ALL <- full_join(AMR_Eco, AMR_fish)
+
+AMR_ALL$Gene<- fct_recode(AMR_ALL$Target, 
+                                      "floR" = "FAM", 
+                                      "tap" = "HEX")
+
+```
+
+Combining AMR data with our 16S data. These data frames will ultimately be smaller because there are less data from the 16S (45 swabs)
+
+```{r Combining 16S with AMR data for limited dataset}
+
+microb_AMR <- full_join(bact, AMR_ALL, by = "Sample") %>%
+              drop_na(Mesorhizobium) %>%
+              group_by(Sample)%>%
+              mutate(AMR_tot = sum(Concentration)) %>%
+              ungroup()
+
+microb_AMR$Target <- fct_recode(microb_AMR$Target, 
+                                      "floR" = "FAM", 
+                                      "tap" = "HEX")
+
+  
+```
+
+############################################################################
+
+Q0: How many samples
+
+```{r How many samples? }
+
+#A total of 195 samples
+levels(AMRgills$Samples)
+
+#ANY SIGNAL >0 = 66 FISH. 
+#CONCENTRATION > 1.5NG/UL = 26 fish ()9 DIFFERENT LAKES.
+
+
+
+```
+
+Q1: Inter-lake AMR variation.
+```{r Lake-level AMR}
+## BY LAKE (gene) -- (log) MEAN AMR CONCENTRATION
+AMR_ALL %>%
+group_by(Lake) %>%
+mutate(Lake_AMR = mean(log_AMR_tot)) %>%
+filter(!Lake_AMR == 0) %>%
+ungroup()%>%
+ggplot(aes(x = fct_reorder(Lake, Lake_AMR, .fun = mean, .desc = T),
+          y = logConc, colour = Target))+ 
+  geom_point(size = 2, shape = 16 , alpha = 0.3) +
+  stat_summary(geom = "pointrange",
+               fill = "white",
+              fun.data  = mean_se, 
+              size = 0.7, stroke = 1.5, 
+              shape = 21) +
+  geom_hline(linetype = "dashed", colour = "grey", yintercept = 0)+
+  scale_colour_brewer(palette = "Set2") +
+  theme(axis.text.x = element_text(size = 8)) +
+  labs(y = "Mean AMR/ Lake"~(ln~gene~copies^(-Ind-uL)), 
+      x = "")
+
+```
+
+```{r Univeriate analyses}
+
+#this is a subset to only 9 lakes, and we only have Sonde data for 8 of them (no DUG)
+AMR_mod <- AMR_ALL %>%  filter(Concentration > 1.5 ) %>% #threshold for positive samples
+           group_by(Lake) %>%
+           mutate(Lake_AMR =  mean(log_AMR_tot/Mass), #size-corrected
+                  Lake_AMR_gene = mean(logConc/(Mass))) %>%
+           ungroup()
+
+########################################
+## CORRELATION BETWEEN VARIABLES #####
+#For ecology, We need to collapse this to lake level
+########################################
+
+AMR_corr <- AMR_mod %>%
+            group_by(Lake) %>%
+            dplyr::summarise(Lake_AMR = mean(Lake_AMR, na.rm = TRUE),
+                            meanlogChl = first(meanlogChl),
+                            meanpecDO = first(meanpecDO),
+                            meanTemp = first(meanTemp),
+                            d2_aquaculture = first(d2_aquaculture),
+                            meanpH = first(meanpH))
+
+
+cor.test(AMR_corr$Lake_AMR, AMR_corr$meanlogChl, method = "pearson")
+cor.test(AMR_corr$Lake_AMR, AMR_corr$meanpecDO,  method = "pearson")
+cor.test(AMR_corr$Lake_AMR, AMR_corr$meanpH,     method = "pearson")
+cor.test(AMR_corr$Lake_AMR, AMR_corr$meanTemp, method = "pearson")
+cor.test(AMR_corr$Lake_AMR, AMR_corr$d2_aquaculture, method = "spearman") #p = 0.64
+
+
+#For sex in high AMR fish. 
+
+levels(AMR_ALL$Sex)
+wilcox.test(AMR_masscorr ~ Sex, data = subset(AMR_ALL, Concentration > 1.5))
+t.test(AMR_masscorr ~ Sex,data = subset(AMR_ALL, Concentration > 1.5))
+
+```
+
+```{r 2026 Genes + Sex plots}
+
+
+#######################
+ ## GENES OVERALL ##
+########################
+A <- 
+  AMR_ALL%>%
+  group_by(Lake,  Gene) %>% 
+  filter(Concentration > 1.5) %>% 
+  mutate(Lake_AMR = mean(log_AMR_tot/(Mass)),
+         Lake_AMR_gene = mean(logConc/(Mass))) %>%
+  ggplot(aes(x = Gene, y =  Lake_AMR_gene)) + 
+  geom_jitter(height = 0, width = 0, alpha = 0.8,
+              size = 6.2, aes(colour = Gene)) +
+   scale_colour_brewer(palette = "Set2") +
+  stat_summary(
+    geom = "pointrange",
+    fill = "white",
+    fun.data = mean_se,
+    size = 2, stroke = 1, shape = 21 ) +
+      theme(axis.text.y = element_text(angle = 0, hjust = 1, size = 20),
+            axis.title.y = element_text(angle = 90, size = 20),
+           axis.text.x = element_text(angle = 0, size = 20)) + 
+    labs(y = "", #expression("Size-corrected antimicrobial resistance (ln[gene copies uL"^"-1"*"host"^"-1"*"g"^"-1"*"])")
+      x = "" ) 
+
+ggsave("AMR_genes.png", height = 6, width = 6, units = "in")
+
+
+#Overall mean +/- SE
+AMR_ALL %>%
+  filter(Concentration > 1.5) %>%
+  group_by(Gene) %>%
+  summarise(
+    Lake_AMR_gene = mean(logConc / Mass, na.rm = TRUE),
+    SE_GENE = sd(logConc / Mass, na.rm = TRUE) / sqrt(n()),
+    n = n(), .groups = "drop" )
+
+#######################
+#Individual level AMR by sex accounting for difference in mass across males and females.
+sexlabel <- c("Female", "Male") 
+names(sexlabel) <- c("F", "M")
+#By Sex (ALL)
+A<- 
+  AMR_ALL %>%
+  group_by(Lake, Sex, Gene) %>% 
+  #CAF: I think the gene grouping here should be removed. Gives a false sense of more data. (Duplicated for both genes)
+  filter(Concentration > 1.5) %>% 
+  #This is a much different subset than the other. It encapsulates a range much closer to mine. 
+  mutate(Lake_AMR = mean(log_AMR_tot/(Mass)),
+         Lake_AMR_gene = mean(logConc/(Mass))) %>%
+  ggplot(aes(x = Sex, y = Lake_AMR_gene)) + 
+  geom_jitter(height = 0, width = 0.05, alpha = 0.8,
+              size = 6.2, aes(colour = Gene)) +
+   scale_colour_brewer(palette = "Set2") +
+  #facet_wrap(~Gene) +
+  stat_summary(
+    aes(x = Sex, y = Lake_AMR), #logConc/(Mass)
+    geom = "pointrange",
+    fill = "white",
+    fun.data = mean_se,
+    size = 2,
+    stroke = 1,
+    #color = "darkcyan",
+    shape = 21 ) +
+      theme(axis.text.y = element_text(angle = 0, hjust = 1, size = 22),
+            axis.title.y = element_text(angle = 90, size = 20),
+           axis.text.x = element_text(angle = 0, size = 22)) + 
+    labs(y = "", #expression("Size-corrected antimicrobial resistance (ln[gene copies uL"^"-1"*"host"^"-1"*"g"^"-1"*"])")
+      x = "" ) + 
+  scale_x_discrete( position = "bottom", name = "", labels = sexlabel)
+
+
+ggsave("AMR_Sex.png", height = 7.5, width = 6, units = "in")
+
+#Overall mean +/- SE by Sex
+AMR_ALL %>%
+  filter(Concentration > 1.5) %>%
+  group_by(Sex) %>%
+  summarise(
+    Lake_AMR = mean(log_AMR_tot/(Mass), na.rm = TRUE),
+    SE_GENE = sd(logConc / Mass, na.rm = TRUE) / sqrt(n()), 
+    n = n(),.groups = "drop" )
+
+```
+
+```{r 2026 Eco Plots}
+#######################
+ ## ENVIRONMENTAL VARIABLES ##
+########################
+#Chlorophyll
+A<- 
+  AMR_ALL %>%
+  group_by(Lake) %>%   #Sex
+  filter(Concentration > 1.5) %>% #10
+  #This is a much different subset than the other. It encapsulates a range much closer to mine. 
+  mutate(Lake_AMR =  mean(log_AMR_tot/Mass),  #mean(log_AMR_tot), mean(log_AMR_tot/Mass)
+         Lake_AMR_gene = mean(logConc/(Mass)),
+         se_lakeAMR = sd(log_AMR_tot/Mass)/sqrt(n())) %>%
+ 
+   ggplot(aes(x = meanlogChl, y = Lake_AMR)) + 
+  geom_point( size = 6.2, shape = 16, 
+                colour = "black") +
+            
+          geom_errorbar(aes(ymin = Lake_AMR - se_lakeAMR,
+                            ymax = Lake_AMR + se_lakeAMR), width = 0) +
+          
+            # horizontal error bars
+          geom_errorbarh(aes(xmin = meanlogChl - se_logchl ,
+                               xmax = meanlogChl + se_logchl ), height = 0) +
+        stat_smooth(
+                    method = "glm",
+                    colour = "red",
+                    aes(group = 1)) +
+          geom_text(aes(label = Lake), vjust = 2, hjust = -0.1, size = 3) +
+      theme( axis.title.y = element_text(size = 22, angle = 90, margin = margin(r = 10)),
+             axis.title.x = element_text(size = 20, margin = margin(5)),
+            axis.text.y = element_text(size = 18),
+            axis.text.x = element_text(size = 18),
+            legend.position = "none"  )  +
+          ylim(0,12)+
+  labs(y = "", 
+       x ="chlorophyll")  
+
+##############################
+#PERCENTAGE DO
+
+B<- 
+  AMR_ALL %>%
+  group_by(Lake) %>%   #, Sex
+  filter(Concentration > 1.5) %>% 
+  #This is a much different subset than the other. It encapsulates a range much closer to mine. 
+  mutate(Lake_AMR =  mean(log_AMR_tot/Mass),  #mean(log_AMR_tot), mean(log_AMR_tot/Mass)
+         Lake_AMR_gene = mean(logConc/(Mass)),
+         se_lakeAMR = sd(log_AMR_tot/Mass)/sqrt(n())) %>%
+ 
+   ggplot(aes(x = meanpecDO, y = Lake_AMR)) + 
+  geom_point( size = 6.2, shape = 16, 
+                colour = "black") +
+            
+          geom_errorbar(aes(ymin = Lake_AMR - se_lakeAMR,
+                            ymax = Lake_AMR + se_lakeAMR), width = 0) +
+           geom_errorbarh(aes(xmin = meanpecDO - se_pecDO  ,
+                               xmax = meanpecDO + se_pecDO ), height = 0) +
+            # horizontal error bars
+        stat_smooth(
+                    method = "glm",
+                    colour = "red",
+                    aes(group = 1)) +
+      scale_x_continuous(breaks = seq(90, 130, by = 10)) +
+      geom_text(aes(label = Lake), vjust = 2, hjust = -0.1, size = 3) +
+      theme( axis.title.y = element_text(size = 22, angle = 90, margin = margin(r = 10)),
+             axis.title.x = element_text(size = 18.5, margin = margin(5)),
+            axis.text.y = element_text(size = 18),
+            axis.text.x = element_text(size = 18),
+            legend.position = "none"  )  +
+          ylim(0,12)+
+  labs(y = "", 
+       x ="DO")  
+
+############################
+#pH
+C<- 
+  AMR_ALL %>%
+  group_by(Lake) %>%  #, Sex 
+  filter(Concentration > 1.5) %>% 
+  #This is a much different subset than the other. It encapsulates a range much closer to mine. 
+  mutate(Lake_AMR =  mean(log_AMR_tot/Mass),  #mean(log_AMR_tot), mean(log_AMR_tot/Mass)
+         Lake_AMR_gene = mean(logConc/(Mass)),
+         se_lakeAMR = sd(log_AMR_tot/Mass)/sqrt(n())) %>%
+ ungroup() %>%
+   ggplot(aes(x = meanpH, y = Lake_AMR)) + 
+  geom_point( size = 6.2, shape = 16, 
+                colour = "black") +
+            
+          geom_errorbar(aes(ymin = Lake_AMR - se_lakeAMR,
+                            ymax = Lake_AMR + se_lakeAMR), width = 0) +
+          
+            # horizontal error bars
+          geom_errorbarh(aes(xmin = meanpH - se_pH ,
+                               xmax = meanpH + se_pH ), height = 0) +
+        stat_smooth(method = "glm", colour = "red",aes(group = 1)) +
+        ylim(0,12)+
+        scale_x_continuous(breaks = seq(6.5, 8.5, by = 1))+
+          geom_text(aes(label = Lake), vjust = 2, hjust = -0.1, size = 3) +
+      theme( axis.title.y = element_text(size = 22, angle = 90, margin = margin(r = 10)),
+             axis.title.x = element_text(size = 20, margin = margin(t = 5)),
+            axis.text.y = element_text(size = 18),
+            axis.text.x = element_text(size = 18),
+            legend.position = "none"  )  +
+  labs(y = "", 
+       x ="pH")  
+############
+#Temperature
+D<- 
+  AMR_ALL %>%
+  group_by(Lake) %>%   #Sex
+  filter(Concentration > 1.5) %>% #10
+  #This is a much different subset than the other. It encapsulates a range much closer to mine. 
+  mutate(Lake_AMR =  mean(log_AMR_tot/Mass),  #mean(log_AMR_tot), mean(log_AMR_tot/Mass)
+         Lake_AMR_gene = mean(logConc/(Mass)),
+         se_lakeAMR = sd(log_AMR_tot/Mass)/sqrt(n())) %>%
+ 
+   ggplot(aes(x = meanTemp, y = Lake_AMR)) + 
+  geom_point( size = 6.2, shape = 16, 
+                colour = "black") +
+            
+          geom_errorbar(aes(ymin = Lake_AMR - se_lakeAMR,
+                            ymax = Lake_AMR + se_lakeAMR), width = 0) +
+          
+            # horizontal error bars
+          geom_errorbarh(aes(xmin = meanTemp - se_temp ,
+                               xmax = meanTemp + se_temp ), height = 0) +
+        stat_smooth(
+                    method = "glm",
+                    colour = "red",
+                    aes(group = 1)) +
+          geom_text(aes(label = Lake), vjust = 2, hjust = -0.1, size = 3) +
+      scale_x_continuous(breaks = seq(10, 18, by = 4)) +
+      theme( axis.title.y = element_text(size = 22, angle = 90, margin = margin(r = 10)),
+             axis.title.x = element_text(size = 20, margin = margin(5)),
+            axis.text.y = element_text(size = 18),
+            axis.text.x = element_text(size = 18),
+            legend.position = "none"  )  +
+          ylim(0,12)+
+  labs(y = "", 
+       x ="temperature")  
+
+
+
+
+E<- plot_grid(A, B, C, D, ncol = 2)
+E
+ggsave("AMR_eco.png", E, height = 10, width = 10, units = "in")
+
+############################
+### DISTANCE TO AQUACULTURE
+
+AMR_ALL %>%
+  group_by(Lake) %>%   #Sex
+ filter(Concentration > 1.5) %>% 
+  #This is a much different subset than the other. It encapsulates a range much closer to mine. 
+  mutate(Lake_AMR =  mean(log_AMR_tot/Mass),  #mean(log_AMR_tot), mean(log_AMR_tot/Mass)
+         Lake_AMR_gene = mean(logConc/(Mass)),
+         se_lakeAMR = sd(log_AMR_tot/Mass)/sqrt(n())) %>%
+ 
+   ggplot(aes(x = d2_aquaculture, y = Lake_AMR)) + 
+  geom_point( size = 6.2, shape = 16, 
+                colour = "black") +
+            
+          geom_errorbar(aes(ymin = Lake_AMR - se_lakeAMR,
+                            ymax = Lake_AMR + se_lakeAMR), width = 0) +
+        
+        stat_smooth(method = "gam", colour = "red", aes(group = 1) ,
+                    formula = y ~ s(x, bs = "tp", k = 5)) +
+          geom_text(aes(label = Lake), vjust = 2, hjust = -0.1, size = 3) +
+      theme( axis.title.y = element_text(size = 22, angle = 90, margin = margin(r = 10)),
+             axis.title.x = element_text(size = 20, margin = margin(5)),
+            axis.text.y = element_text(size = 18),
+            axis.text.x = element_text(size = 18),
+            legend.position = "none"  )  +
+  xlim(0,22000)+
+  labs(y = "", 
+       x ="Distance to aquaculture")  
+
+```
+
+```{r CAF 2026 plots: 16S}
+
+#### BACTERIA AND AMR ####
+#Terrbium
+A<- 
+microb_AMR %>%
+  filter(Target == "floR")%>%
+ggplot( aes( y = Concentration,  x = Mesorhizobium)) + #Concentration/Length
+    geom_point( size = 6.2, shape = 16, alpha = 1, 
+                colour = "black") +
+  stat_smooth(method = "gam", 
+              formula = y ~ s(x, bs = "tp", k = 3), 
+              fullrange = T, 
+              fill = "grey",
+              colour = "black") +
+ # stat_cor(label.x =15000, label.y = 100, size = 7,
+          # colour = "lightgreen", method = "spearman") +
+  ylab("floR gene (copies/uL)")+
+  theme(legend.position = "right") +
+  scale_x_continuous(breaks = seq(0, 20000, by = 5000))+
+labs(y = expression("floR gene copies ([gene copies uL"^"-1"*" host"^"-1"*"])"), 
+       x ="Terribium") + 
+      theme(axis.text.y = element_text(angle = 0, hjust = 1, size = 28),
+        axis.text.x = element_text(angle = 0, size = 28), 
+        axis.title.x = element_text(angle = 0, size = 22, margin = margin(t = 10)),
+        axis.title.y = element_text(angle = 90, size = 22)) 
+
+#Mycobacteria
+B<- 
+microb_AMR %>%
+  filter(Target == "tap")%>%
+ggplot( 
+  aes(y = (Concentration), x = Mycobacterium)) + #Concentration/Length
+    geom_point( size = 6.2, shape = 16, alpha = 1, 
+                colour = "black") +
+  stat_smooth(method = "gam", 
+              formula = y ~ s(x, bs = "tp", k = 3), 
+              fullrange = T, 
+              fill = "grey",
+              colour = "black") +
+ # stat_cor(label.x =15000, label.y = 100, size = 7,
+          # colour = "lightgreen", method = "spearman") +
+labs(y = expression("tap gene copies ([gene copies uL"^"-1"*" host"^"-1"*"])"), 
+       x ="Mycobacteria ") + 
+    scale_x_continuous(breaks = seq(0, 3000, by = 750))+
+      theme(axis.text.y = element_text(angle = 0, hjust = 1, size = 28),
+        axis.text.x = element_text(angle = 0, size = 28), 
+        axis.title.x = element_text(angle = 0, size = 22, margin = margin(t = 5)),
+        axis.title.y = element_text(angle = 90, size = 22)) 
+
+
+C<- A+B
+C
+ggsave("AMR_bacteria.png", C, height = 10, width = 18, units = "in")
+
+```
+
+
